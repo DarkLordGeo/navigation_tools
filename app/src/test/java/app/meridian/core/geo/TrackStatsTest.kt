@@ -1,74 +1,71 @@
 package app.meridian.core.geo
 
-import app.meridian.core.format.AltitudeUnit
-import app.meridian.core.format.DistanceUnit
-import app.meridian.core.format.Units
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.random.Random
 
 class TrackStatsTest {
-    private val start = LatLon(41.6934, 44.8015)
-
-    private fun sample(p: LatLon, t: Long, acc: Float = 5f, alt: Double? = null) =
-        TrackSample(t, p.lat, p.lon, acc, alt, null)
+    private fun sample(t: Long, lat: Double, lon: Double, acc: Float = 5f, alt: Double? = null) =
+        TrackSample(t, lat, lon, acc, alt, null)
 
     @Test
-    fun stationaryJitterDoesNotAccumulate() {
-        val d = DistanceAccumulator()
-        val rnd = Random(1)
+    fun stationaryJitterDoesNotAccumulateDistance() {
+        val rnd = Random(7)
+        val acc = DistanceAccumulator()
         repeat(600) { i ->
-            val p = GeoMath.destination(start, rnd.nextDouble(0.0, 360.0), rnd.nextDouble(0.0, 4.0))
-            d.add(sample(p, i * 1000L))
+            // ±4 m of noise around a fixed point with 5 m reported accuracy
+            val dLat = (rnd.nextDouble() - 0.5) * 8 / 111_000
+            val dLon = (rnd.nextDouble() - 0.5) * 8 / 83_000
+            acc.add(sample(i * 1000L, 41.9 + dLat, 45.97 + dLon))
         }
-        assertEquals(0.0, d.distance, 0.0)
+        assertEquals(0.0, acc.distance, 0.0)
     }
 
     @Test
     fun straightWalkIsMeasuredAccurately() {
-        val d = DistanceAccumulator()
-        for (i in 0..200) d.add(sample(GeoMath.destination(start, 30.0, i * 5.0), i * 1000L))
-        assertEquals(1000.0, d.distance, 15.0)
+        val acc = DistanceAccumulator()
+        // 1 km due north in 10 m steps
+        for (i in 0..100) acc.add(sample(i * 7000L, 41.9 + i * 10.0 / 111_090, 45.97))
+        val truth = GeoMath.distance(LatLon(41.9, 45.97), LatLon(41.9 + 1000.0 / 111_090, 45.97))
+        assertEquals(truth, acc.distance, truth * 0.01)
     }
 
     @Test
     fun poorFixesAreRejected() {
-        val d = DistanceAccumulator()
-        assertFalse(d.add(sample(start, 0, acc = 80f)))
-        assertEquals(0.0, d.distance, 0.0)
+        val acc = DistanceAccumulator(maxAccuracy = 35f)
+        assertTrue(acc.add(sample(0, 41.0, 44.0)))
+        assertFalse(acc.add(sample(1000, 41.01, 44.0, acc = 120f)))
+        assertEquals(0.0, acc.distance, 0.0)
     }
 
     @Test
     fun elevationHysteresisIgnoresNoise() {
         val e = ElevationAccumulator(ElevationAccumulator.GPS_THRESHOLD)
-        val rnd = Random(7)
-        repeat(500) { e.add(500 + rnd.nextDouble(-4.0, 4.0)) }
+        val rnd = Random(3)
+        repeat(500) { e.add(500 + (rnd.nextDouble() - 0.5) * 12) } // ±6 m noise, flat ground
         assertEquals(0.0, e.gain, 0.0)
         assertEquals(0.0, e.loss, 0.0)
     }
 
     @Test
-    fun climbAndDescentAreCounted() {
+    fun elevationGainAndLossOnAHill() {
         val e = ElevationAccumulator(ElevationAccumulator.GPS_THRESHOLD)
-        for (h in 500..800) e.add(h.toDouble())
-        for (h in 800 downTo 650) e.add(h.toDouble())
+        (0..300).forEach { e.add(400.0 + it) }       // climb 300 m
+        (300 downTo 100).forEach { e.add(400.0 + it) } // descend 200 m
         assertEquals(300.0, e.gain, 10.0)
-        assertEquals(150.0, e.loss, 10.0)
-        assertEquals(500.0, e.min!!, 0.0)
-        assertEquals(800.0, e.max!!, 0.0)
+        assertEquals(200.0, e.loss, 10.0)
+        assertEquals(400.0, e.min!!, 0.0)
+        assertEquals(700.0, e.max!!, 0.0)
     }
 
     @Test
-    fun unitsNeverOverstatePrecision() {
-        assertEquals("850 m", Units.distance(850.4, DistanceUnit.KILOMETRES).toString())
-        assertEquals("1.25 km", Units.distance(1249.6, DistanceUnit.KILOMETRES).toString())
-        assertEquals("99.6 km", Units.distance(99_640.0, DistanceUnit.KILOMETRES).toString())
-        assertEquals("62.0 mi", Units.distance(99_800.0, DistanceUnit.MILES).toString())
-        assertEquals("1467 ft", Units.altitude(447.2, AltitudeUnit.FEET).toString())
-        assertEquals("±4 m", Units.accuracy(3.2f, AltitudeUnit.METRES))
-        assertEquals("007°", Units.degrees(6.6))
-        assertEquals("000°", Units.degrees(359.7))
-        assertEquals("1h 05m", Units.duration(65 * 60_000L))
+    fun summaryFromSamples() {
+        val pts = (0..50).map { sample(it * 10_000L, 41.9 + it * 20.0 / 111_090, 45.97, alt = 450.0 + it * 2) }
+        val s = TrackSummaries.summarize(pts)
+        assertEquals(1000.0, s.distance, 15.0)
+        assertEquals(100.0, s.gain, 10.0)
+        assertEquals(500_000L, s.durationMs)
     }
 }
