@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+# Region data is built by tools/ and published as a release asset, never committed.
+data-build/
+*.pmtiles
+*.osm.pbf
